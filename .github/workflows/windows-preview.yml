@@ -1,0 +1,25 @@
+name: Windows preview
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install cryptography==50.0.0 pyinstaller==6.22.3
+      - name: Build Windows preview
+        run: python -m PyInstaller --onefile --console --noupx --name Civis-Link-Preview-x64 windows_preview.pyw
+      - name: Test packaged executable
+        run: ./dist/Civis-Link-Preview-x64.exe --self-test
+      - uses: actions/upload-artifact@v4
+        with:
+          name: civis-link-windows-preview-unsigned
+          path: dist/Civis-Link-Preview-x64.exe
+          if-no-files-found: error
