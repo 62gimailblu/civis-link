@@ -1,0 +1,93 @@
+name: Civis Link Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'app/**'
+      - 'relay/**'
+      - '.github/workflows/windows-native.yml'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'relay/**'
+      - '.github/workflows/windows-native.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  relay-tests:
+    name: Isolated relay tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install locked relay dependency
+        run: npm ci --ignore-scripts --no-audit
+      - name: Test loopback relay
+        run: npm test
+
+  windows-build:
+    name: Build Windows x64 executable
+    needs: relay-tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      DOTNET_SDK: '10.0.401'
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: ${{ env.DOTNET_SDK }}
+      - name: Compile the self-contained Windows executable
+        shell: pwsh
+        run: |
+          @{ sdk = @{ version = $env:DOTNET_SDK; rollForward = 'disable' } } |
+            ConvertTo-Json | Set-Content -LiteralPath global.json -Encoding utf8
+          dotnet publish app/CivisLink.csproj -c Release -r win-x64 --self-contained true -o dist -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -p:DebugSymbols=false
+      - name: Verify the single x64 executable and generate its checksum
+        shell: pwsh
+        run: |
+          $contents = @(Get-ChildItem -LiteralPath dist -Force)
+          if ($contents.Count -ne 1 -or $contents[0].Name -ne 'Civis-Link-x64.exe' -or
+              $contents[0] -isnot [System.IO.FileInfo] -or $contents[0].Length -lt 256) {
+            throw 'The build did not produce exactly one Civis-Link-x64.exe.'
+          }
+          $exe = $contents[0]
+          $reader = [System.IO.BinaryReader]::new($exe.OpenRead())
+          try {
+            if ($reader.ReadUInt16() -ne 0x5A4D) { throw 'MZ header missing.' }
+            $reader.BaseStream.Position = 0x3C
+            $offset = $reader.ReadInt32()
+            if ($offset -lt 64 -or ([long]$offset + 6) -gt $exe.Length) { throw 'Invalid PE offset.' }
+            $reader.BaseStream.Position = $offset
+            if ($reader.ReadUInt32() -ne 0x00004550 -or $reader.ReadUInt16() -ne 0x8664) {
+              throw 'The published executable is not a Windows x64 PE.'
+            }
+          }
+          finally { $reader.Dispose() }
+          $hash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($exe.Name)" | Set-Content -LiteralPath dist/Civis-Link-x64.sha256 -Encoding ascii
+      - name: Attach unsigned build artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: civis-link-windows-x64-unsigned
+          path: |
+            dist/Civis-Link-x64.exe
+            dist/Civis-Link-x64.sha256
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 14
